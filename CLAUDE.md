@@ -16,6 +16,11 @@ Design goal: few settings, good UI. Do not add options lightly.
   install, not this repo. After the user has played and logged out or
   reloaded, the saved variables under `WTF/Account/*/SavedVariables/Healbuddy.lua`
   (and per character) show the real settings. Read-only unless asked.
+- **Diagnostics**: `HealbuddyDB.diag` in the account-wide saved variables holds
+  caught errors and blocked actions (`errors`), the last `/hbu test` in and out
+  of combat (`tests`) and per click kind how many clicks led to a cast
+  (`clicks`: `spell`, `spellmacro`, `combo`, `assist`). Reset per version. Read
+  this first when something is reported.
 - After every Lua change run:
   - `for f in *.lua; do luajit -e "assert(loadfile('$f'))"; done` (syntax)
   - `luajit -bl <file> | grep -E "GGET|GSET"` (catches typos, misordered locals,
@@ -47,7 +52,17 @@ Design goal: few settings, good UI. Do not add options lightly.
 - The spell list shows helpful and neutral spells plus a whitelist of spells
   that work on friend and foe (`DUAL_IDS` in Core.lua: Penance, Holy Shock,
   Dispel Magic). If a spell is missing, ask for `/hbu spell <name>`.
-- Pinned heal targets are stored by name (`cdb.pins`); the five pin buttons
+- **Names**: Forever has surnames. `UnitName(unit)` returns the first name plus
+  the surname where the server normally is, `GetUnitName(unit, true)` gives
+  "First-Surname", chat senders are "First Surname[-Server]". Identify players
+  by GUID; map senders with `UnitBySender`.
+- Addon messages can be locked (combat in instances, encounters): check
+  `ns.MessagesLocked()` before sending.
+- Growing bindings (Core.lua): `cdb.grown` = spells that were bound once and
+  are never auto-bound again, `cdb.suggested` = upgrades already announced,
+  `bind.user` = slot deliberately set to "nothing" and never auto-filled.
+- Pinned heal targets are stored by GUID (`cdb.pins`, entries from before v0.5
+  are names and still work), followed by automatic tanks; the five pin buttons
   get their unit token assigned out of combat (`DoPins`) and are looked up via
   `pinByUnit`, not `byUnit`. The click action "pin" has no secure type and is
   handled in `OnPostClick`.
@@ -81,7 +96,7 @@ Design goal: few settings, good UI. Do not add options lightly.
 | `Test.lua` | `/hbu test` self-test |
 | `Options.lua` | settings window (pages "Bindings", "Appearance", "Cooldowns") |
 
-Slash commands: `/hbu`, `/hbu lock|unlock|reset|test|ticks`, `/hbu spell <name>`
+Slash commands: `/hbu`, `/hbu lock|unlock|reset|test|ticks|upgrade`, `/hbu spell <name>`
 (`/hbu zauber` also works).
 
 ## Release
@@ -96,7 +111,8 @@ Slash commands: `/hbu`, `/hbu lock|unlock|reset|test|ticks`, `/hbu spell <name>`
 - Before tagging: add a section for the version to `CHANGELOG.md` (used as
   release notes via `manual-changelog` in `.pkgmeta`). The TOC version is
   `@project-version@`, filled in by the packager.
-- Released so far: v0.2.0 (manual upload), v0.2.1, v0.3.0, v0.3.1 (pipeline).
+- Released so far: v0.2.0 (manual upload), v0.2.1, v0.3.0, v0.3.1,
+  v0.4.0, v0.5.0 (pipeline).
 
 ## Not yet confirmed in game
 
@@ -118,5 +134,9 @@ Slash commands: `/hbu`, `/hbu lock|unlock|reset|test|ticks`, `/hbu spell <name>`
   addon messages for the mana call (may be blocked in combat), mana bars on
   frames, group heal highlight (assumes group heals hit the target's group),
   rebuff-before-expiry
+- Everything added for v0.5.0: growing bindings, automatic tank pins,
+  "resurrect all" button (does `UnitHasIncomingResurrection` stay true while an
+  offer is pending?), sender matching for the mana call. Run through a mocked
+  client only.
 - CurseForge: v0.3.1 was installed from CurseForge on the user's machine, so
   the project is approved

@@ -303,6 +303,8 @@ local function CreateRow(parent, index, y)
         local bind = ns.GetBinding(currentMod, index)
         local spell = value:match("^spell:(.+)$")
         local assist = value:match("^assist:(.+)$")
+        -- Bewusst geleerte Tasten füllt die mitwachsende Belegung nicht auf
+        bind.user = value == "none" or nil
         if spell then
             if bind.spell ~= spell then bind.id = nil end
             bind.kind, bind.spell = "spell", spell
@@ -512,6 +514,7 @@ local function CreateLookPage(page)
     Check(page, "fsr", L["Mana bar with 5-second rule and ticks"], 12, -172, ns.UpdateFSR)
     Check(page, "pets", L["Show pets (party)"], 286, -172, ns.UpdatePets)
     Check(page, "locked", L["Lock position (hide title bar)"], 12, -198, ns.UpdateLock)
+    Check(page, "autoTank", L["Pin tanks to the top automatically"], 12, -224, ns.UpdatePins)
     Check(page, "legend", L["Legend of the click bindings"], 286, -198, ns.UpdateLegend)
     Check(page, "legendEmpty", L["Legend: also show unbound buttons"], 286, -224, ns.UpdateLegend)
 end

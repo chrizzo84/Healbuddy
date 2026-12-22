@@ -23,7 +23,7 @@ Sprache des Spiels.*
   buff everyone who needs it
 - **Optional**: resurrect dead players with your normal heal click (out of
   combat), show pets
-- **Binding legend**: icons above the frames show what is on each mouse button
+- **Binding legend** (optional): icons above the frames show what is on each mouse button
   and switch live while you hold Shift, Ctrl or Alt
 - **Emergency heal** as a ready-made click action: cancel the current cast, use
   your instant-cast cooldown, heal
@@ -33,8 +33,12 @@ Sprache des Spiels.*
   thin mana bars on the frames
 - **Group heal preview**: hovering a player highlights everyone a group heal
   would reach
-- **Pinned heal targets**: put up to five players into a larger row at the top
-  with one click
+- **Bindings that grow with you**: newly learned class spells go to their
+  default button if it is free, better ones are suggested
+- **Pinned heal targets**: tanks appear in a larger row at the top
+  automatically, other players with one click (up to five)
+- **Resurrect all**: one button after a wipe, each click takes the next dead
+  player nobody is resurrecting yet
 - **Rank ladder**: three ranks of a spell on one mouse button (click, Shift,
   Ctrl) with one button press
 - **Cooldown icons** for your important spells below the mana bar, selectable
@@ -50,6 +54,7 @@ Sprache des Spiels.*
 | `/hbu lock` / `/hbu unlock` | Lock or unlock the window position |
 | `/hbu reset` | Reset the window position |
 | `/hbu test` | Self-test: shows what the game client allows |
+| `/hbu upgrade` | Apply suggested better spells to your bindings |
 | `/hbu ticks` | Diagnostics for the mana tick display |
 | `/hbu spell <name>` | Shows why a spell is (not) in the spell list |
 

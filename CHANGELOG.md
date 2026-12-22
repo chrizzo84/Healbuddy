@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.5.0
+
+- Bindings grow with you: when you learn a spell from your class defaults and
+  its button is still free, it is bound automatically. Better spells for a
+  button in use are only suggested; type `/hbu upgrade` to apply them
+- Tanks are pinned to the top automatically (can be turned off; click a tank
+  with your pin binding to remove them for the session)
+- "Resurrect all" button: every click resurrects the next dead player nobody
+  is resurrecting yet
+- Pinned players are remembered by player ID, so players who share a first
+  name are no longer mixed up
+- Fixed: the mana call symbol did not appear on the caller's frame because of
+  Forever's surnames
+- The mana call now tells you when the game is blocking addon messages
+- The binding legend is off by default for new users
+- `/hbu test` results and errors are saved to make bug reports easier
+
 ## v0.4.0
 
 - Binding legend: a row of icons above the frames shows what is on each mouse

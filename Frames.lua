@@ -45,6 +45,8 @@ local PIN_MAX = 5
 local pins, pinByUnit, pinOff = {}, {}, 0
 -- Name -> Einheit, außerhalb des Kampfes gepflegt (im Kampf sind Namen evtl. gesperrt)
 local rosterByName = {}
+-- Automatisch angepinnte Tanks: gerade gezeigt / vom Spieler für diese Sitzung abgewählt
+local autoShown, autoOff = {}, {}
 -- Vorschau: Anzahl der Beispiel-Frames (0 = aus)
 local preview = 0
 
@@ -269,6 +271,12 @@ end
 local buffAll
 local buffAllIndex = 0
 
+local function Reachable(unit)
+    if unit == "player" then return true end
+    local inRange, checked = UnitInRange(unit)
+    return issecret(inRange) or issecret(checked) or not checked or inRange
+end
+
 local function UpdateBuffAll()
     if not buffAll or InCombatLockdown() then return end
     local buff = ns.classBuff
@@ -277,9 +285,7 @@ local function UpdateBuffAll()
         for i, b in ipairs(buttons) do
             if b:IsVisible() and b.buffBtn:IsShown() then
                 count = count + 1
-                local inRange, checked = UnitInRange(b.unit)
-                local reachable = b.unit == "player" or issecret(inRange) or issecret(checked) or not checked or inRange
-                if reachable then
+                if Reachable(b.unit) then
                     first = first or i
                     if not pick and i > buffAllIndex then pick = i end
                 end
@@ -304,25 +310,33 @@ local function UpdateBuffAll()
     buffAll:Show()
 end
 
-local function CreateBuffAll(parent)
-    buffAll = CreateFrame("Button", "HealbuddyBuffAll", parent, "SecureActionButtonTemplate")
-    buffAll:SetSize(22, 22)
-    buffAll:SetPoint("BOTTOMLEFT", parent, "BOTTOMRIGHT", 3, 0)
-    buffAll:SetAttribute("type", "spell")
-    buffAll:SetAttribute("useOnKeyDown", false)
-    buffAll:RegisterForClicks("AnyUp")
-    local edge = buffAll:CreateTexture(nil, "BACKGROUND")
+-- Sicherer Zauber-Knopf mit Icon und Zähler rechts neben der Titelleiste
+local function CreateGroupButton(name, parent)
+    local g = CreateFrame("Button", name, parent, "SecureActionButtonTemplate")
+    g:SetSize(22, 22)
+    g:SetPoint("BOTTOMLEFT", parent, "BOTTOMRIGHT", 3, 0)
+    g:SetAttribute("type", "spell")
+    g:SetAttribute("useOnKeyDown", false)
+    g:RegisterForClicks("AnyUp")
+    local edge = g:CreateTexture(nil, "BACKGROUND")
     edge:SetPoint("TOPLEFT", -1, 1)
     edge:SetPoint("BOTTOMRIGHT", 1, -1)
     edge:SetColorTexture(0, 0, 0, 1)
-    buffAll.icon = buffAll:CreateTexture(nil, "ARTWORK")
-    buffAll.icon:SetAllPoints()
-    buffAll.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-    local hl = buffAll:CreateTexture(nil, "HIGHLIGHT")
+    g.icon = g:CreateTexture(nil, "ARTWORK")
+    g.icon:SetAllPoints()
+    g.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    local hl = g:CreateTexture(nil, "HIGHLIGHT")
     hl:SetAllPoints()
     hl:SetColorTexture(1, 1, 1, 0.3)
-    buffAll.count = buffAll:CreateFontString(nil, "OVERLAY", "NumberFontNormal")
-    buffAll.count:SetPoint("BOTTOMRIGHT", 1, 0)
+    g.count = g:CreateFontString(nil, "OVERLAY", "NumberFontNormal")
+    g.count:SetPoint("BOTTOMRIGHT", 1, 0)
+    g:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    g:Hide()
+    return g
+end
+
+local function CreateBuffAll(parent)
+    buffAll = CreateGroupButton("HealbuddyBuffAll", parent)
     buffAll:SetScript("PostClick", function(self)
         if self.pick then buffAllIndex = self.pick end
         ns.Safe(UpdateBuffAll)
@@ -336,8 +350,96 @@ local function CreateBuffAll(parent)
         end
         GameTooltip:Show()
     end)
-    buffAll:SetScript("OnLeave", function() GameTooltip:Hide() end)
-    buffAll:Hide()
+end
+
+-- "Alle wiederbeleben": jeder Klick belebt den nächsten Toten, der noch keine
+-- Wiederbelebung bekommt. Schon versuchte Ziele kommen erst wieder dran, wenn
+-- sonst niemand übrig ist (Angebot noch offen, Sichtlinie o. Ä.).
+local RES_RETRY = 60
+local resAll
+local resTried = {}
+
+local function PlayerKey(unit)
+    local guid = UnitGUID(unit)
+    if not guid or issecret(guid) then return nil end
+    return guid
+end
+
+local function IsDead(unit)
+    local connected, dead = UnitIsConnected(unit), UnitIsDeadOrGhost(unit)
+    if issecret(connected) or issecret(dead) or not connected or not dead then return false end
+    if UnitIsFeignDeath then
+        local feign = UnitIsFeignDeath(unit)
+        if issecret(feign) or feign then return false end
+    end
+    return true
+end
+
+local function UpdateResAll()
+    if not resAll or InCombatLockdown() then return end
+    local count, pick, retry, retryAt = 0, nil, nil, nil
+    if ns.resName and not UnitIsDeadOrGhost("player") then
+        local now = GetTime()
+        for _, b in ipairs(buttons) do
+            if (b.kind == "party" or b.kind == "raid") and not b.preview and b:IsVisible() and IsDead(b.unit) then
+                local incoming = UnitHasIncomingResurrection and UnitHasIncomingResurrection(b.unit)
+                if issecret(incoming) or not incoming then
+                    count = count + 1
+                    if Reachable(b.unit) then
+                        local tried = resTried[PlayerKey(b.unit) or b.unit]
+                        if not tried or now - tried > RES_RETRY then
+                            pick = pick or b.unit
+                        elseif not retryAt or tried < retryAt then
+                            retry, retryAt = b.unit, tried
+                        end
+                    end
+                end
+            end
+        end
+    end
+    local unit = pick or retry
+    if not unit then
+        resAll:Hide()
+        return
+    end
+    if resAll.unit ~= unit or resAll.spell ~= ns.resName then
+        resAll.unit, resAll.spell = unit, ns.resName
+        resAll:SetAttribute("unit", unit)
+        resAll:SetAttribute("spell", ns.resName)
+        resAll.icon:SetTexture(ns.known[ns.resName].icon)
+    end
+    -- Rückt neben den Sammel-Buff-Knopf, wenn beide sichtbar sind
+    local x = buffAll:IsShown() and 28 or 3
+    if resAll.x ~= x then
+        resAll.x = x
+        resAll:ClearAllPoints()
+        resAll:SetPoint("BOTTOMLEFT", container, "BOTTOMRIGHT", x, 0)
+    end
+    resAll.count:SetText(count)
+    resAll:Show()
+end
+
+local function CreateResAll(parent)
+    resAll = CreateGroupButton("HealbuddyResAll", parent)
+    -- Klicks während eines laufenden Zaubers bewirken nichts, zählen also nicht
+    resAll:SetScript("PreClick", function(self)
+        local casting = UnitCastingInfo and UnitCastingInfo("player")
+        self.busy = issecret(casting) or casting ~= nil
+    end)
+    resAll:SetScript("PostClick", function(self)
+        if InCombatLockdown() or self.busy or not self.unit then return end
+        resTried[PlayerKey(self.unit) or self.unit] = GetTime()
+        ns.Safe(UpdateResAll)
+    end)
+    resAll:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:AddLine(L["Resurrect all"])
+        if self.unit then
+            GameTooltip:AddLine(L["%s player(s) without a resurrection"]:format(self.count:GetText() or ""), 1, 1, 1)
+            GameTooltip:AddDoubleLine(L["Next click:"], UnitName(self.unit) or "", 0.7, 0.7, 0.7, 1, 1, 1)
+        end
+        GameTooltip:Show()
+    end)
 end
 
 -- Ersatzweg mit eigenen Icons. Wird nur benutzt, wenn der Blizzard-Baustein
@@ -599,8 +701,7 @@ local function ShowTooltip(b)
         for n = 1, #ns.BUTTONS do
             local text = ns.BindingInfo(ns.cdb.bindings[mod.key][n])
             if text then
-                local key = (mod.key ~= "" and (mod.label .. " + ") or "") .. ns.BUTTONS[n]
-                GameTooltip:AddDoubleLine(key, text, 0.7, 0.7, 0.7, 1, 1, 1)
+                GameTooltip:AddDoubleLine(ns.KeyLabel(mod.key, n), text, 0.7, 0.7, 0.7, 1, 1, 1)
             end
         end
     end
@@ -651,7 +752,8 @@ end
 ---------------------------------------------------------------------------
 -- Angepinnte Heilziele
 --
--- Gemerkt wird der Name. Die Pin-Frames bekommen außerhalb des Kampfes die
+-- Gemerkt wird die Spieler-ID (GUID); Einträge älterer Versionen sind Namen und
+-- gelten weiter. Danach folgen automatisch die Tanks. Die Pin-Frames bekommen außerhalb des Kampfes die
 -- passende Einheit (raid7, party2 ...) zugewiesen und werden bei jeder
 -- Änderung der Gruppe neu zugeordnet.
 ---------------------------------------------------------------------------
@@ -666,20 +768,75 @@ local function GroupUnits()
     return units
 end
 
-local function FullName(unit)
-    if not unit or not UnitExists(unit) then return nil end
+-- Bezeichnung, unter der Versionen vor v0.5 angepinnte Spieler gespeichert haben
+local function LegacyName(unit)
     local name = GetUnitName and GetUnitName(unit, true) or UnitName(unit)
     if not name or issecret(name) then return nil end
     return name
 end
 
-local function GroupNames()
-    local byName = {}
+local function GroupKeys()
+    local byKey = {}
     for _, unit in ipairs(GroupUnits()) do
-        local name = FullName(unit)
-        if name then byName[name] = unit end
+        if UnitExists(unit) then
+            local key, name = PlayerKey(unit), LegacyName(unit)
+            if name then byKey[name] = unit end
+            if key then byKey[key] = unit end
+        end
+    end
+    return byKey
+end
+
+-- Absender von Addon-Nachrichten heißen "Vorname Nachname", ggf. mit "-Server".
+-- UnitName liefert den Nachnamen in Forever an der Stelle des Servers.
+local function GroupNames()
+    local byName, count = {}, {}
+    for _, unit in ipairs(GroupUnits()) do
+        if UnitExists(unit) then
+            local first, second = UnitName(unit)
+            if first and not issecret(first) then
+                count[first] = (count[first] or 0) + 1
+                byName[first] = unit
+                if second and not issecret(second) and second ~= "" then
+                    byName[first .. " " .. second] = unit
+                    byName[first .. "-" .. second] = unit
+                end
+            end
+        end
+    end
+    -- Gleicher Vorname mehrfach: der Vorname allein sagt nichts aus
+    for first, n in pairs(count) do
+        if n > 1 then byName[first] = nil end
     end
     return byName
+end
+
+local function UnitBySender(names, sender)
+    return names[sender] or names[(sender:gsub("%-[^%-]*$", ""))]
+end
+
+local function IsTank(unit)
+    if UnitGroupRolesAssigned then
+        local role = UnitGroupRolesAssigned(unit)
+        if not issecret(role) and role == "TANK" then return true end
+    end
+    if GetPartyAssignment then
+        local main = GetPartyAssignment("MAINTANK", unit)
+        if not issecret(main) and main then return true end
+    end
+    return false
+end
+
+-- Tanks der Gruppe ohne den Spieler selbst
+function ns.GroupTanks()
+    local list = {}
+    for _, unit in ipairs(GroupUnits()) do
+        if UnitExists(unit) and IsTank(unit) then
+            local me = UnitIsUnit(unit, "player")
+            if not issecret(me) and not me then table.insert(list, unit) end
+        end
+    end
+    return list
 end
 
 local function SetPinUnit(b, unit)
@@ -704,15 +861,22 @@ end
 
 local function DoPins()
     if preview > 0 then return DoLayout() end
-    local byName = GroupNames()
-    rosterByName = byName
+    local byKey = GroupKeys()
+    rosterByName = GroupNames()
     wipe(pinByUnit)
+    wipe(autoShown)
     local shown = 0
-    for _, name in ipairs(ns.cdb.pins) do
-        local unit = byName[name]
-        if unit and shown < #pins then
-            shown = shown + 1
-            SetPinUnit(pins[shown], unit)
+    local function add(unit)
+        if not unit or pinByUnit[unit] or shown >= #pins then return false end
+        shown = shown + 1
+        SetPinUnit(pins[shown], unit)
+        return true
+    end
+    for _, pinned in ipairs(ns.cdb.pins) do add(byKey[pinned]) end
+    if ns.db.autoTank then
+        for _, unit in ipairs(ns.GroupTanks()) do
+            local key = PlayerKey(unit)
+            if key and not autoOff[key] and add(unit) then autoShown[key] = true end
         end
     end
     for i = shown + 1, #pins do SetPinUnit(pins[i], nil) end
@@ -726,24 +890,30 @@ local function DoPins()
     end
 end
 
+function ns.UpdatePins()
+    ns.AfterCombat(DoPins)
+end
+
 function ns.TogglePin(unit)
-    local name = FullName(unit)
-    if not name then return end
-    local list = ns.cdb.pins
+    local key = UnitExists(unit) and PlayerKey(unit)
+    if not key then return end
+    local list, name = ns.cdb.pins, LegacyName(unit)
     local removed = false
-    for i, pinned in ipairs(list) do
-        if pinned == name then
+    for i = #list, 1, -1 do
+        if list[i] == key or list[i] == name then
             table.remove(list, i)
             removed = true
-            break
         end
     end
-    if not removed then
+    if removed or autoShown[key] then
+        -- Gelöst: auch als Tank nicht gleich wieder automatisch anpinnen
+        autoOff[key], autoShown[key] = true, nil
+    else
         if #list >= PIN_MAX then
             -- Platz schaffen: zuerst Ziele vergessen, die nicht mehr in der Gruppe sind
-            local byName = GroupNames()
+            local byKey = GroupKeys()
             for i, pinned in ipairs(list) do
-                if not byName[pinned] then
+                if not byKey[pinned] then
                     table.remove(list, i)
                     break
                 end
@@ -752,7 +922,8 @@ function ns.TogglePin(unit)
         if #list >= PIN_MAX then
             return ns.Print(L["At most %d heal targets can be pinned."]:format(PIN_MAX))
         end
-        table.insert(list, name)
+        table.insert(list, key)
+        autoOff[key] = nil
     end
     if InCombatLockdown() then ns.Print(L["Change takes effect after combat."]) end
     ns.AfterCombat(DoPins)
@@ -822,20 +993,27 @@ end
 local function OnAddonMessage(prefix, text, _, sender)
     if issecret(prefix) or prefix ~= COMM_PREFIX then return end
     if issecret(text) or text ~= "MANA" or not sender or issecret(sender) then return end
-    local name = Ambiguate and Ambiguate(sender, "none") or sender
-    local unit = rosterByName[name] or rosterByName[sender] or GroupNames()[name]
+    local unit = UnitBySender(rosterByName, sender) or UnitBySender(GroupNames(), sender)
     if unit then ShowManaCall(unit) end
-    ns.Print(L["%s is calling for mana."]:format(name))
+    ns.Print(L["%s is calling for mana."]:format((sender:gsub("%-[^%-]*$", ""))))
+end
+
+-- Im Kampf in Instanzen kann der Client Addon-Nachrichten sperren
+function ns.MessagesLocked()
+    if not (C_ChatInfo and C_ChatInfo.InChatMessagingLockdown) then return false end
+    local locked = C_ChatInfo.InChatMessagingLockdown()
+    return issecret(locked) or locked == true
 end
 
 function ns.CallForMana()
     if not (IsInGroup and IsInGroup()) then return ns.Print(L["You are not in a group."]) end
     if not (C_ChatInfo and C_ChatInfo.SendAddonMessage) then return ns.Print(L["Could not send the mana call."]) end
+    if ns.MessagesLocked() then return ns.Print(L["The game is blocking addon messages right now."]) end
     local now = GetTime()
     if now - lastManaCall < 10 then return end
     local ok, result = pcall(C_ChatInfo.SendAddonMessage, COMM_PREFIX, "MANA", IsInRaid() and "RAID" or "PARTY")
     -- Je nach Client: true/false oder ein Ergebniscode (0 = Erfolg)
-    if not ok or result == false or (type(result) == "number" and result ~= 0) then
+    if not ok or issecret(result) or result == false or (type(result) == "number" and result ~= 0) then
         return ns.Print(L["Could not send the mana call."])
     end
     lastManaCall = now
@@ -843,14 +1021,39 @@ end
 
 local BUTTON_INDEX = { LeftButton = 1, RightButton = 2, MiddleButton = 3, Button4 = 4, Button5 = 5 }
 
+local function ClickedBinding(button)
+    local n = BUTTON_INDEX[button]
+    if not n then return nil end
+    local alt, ctrl, shift = IsAltKeyDown(), IsControlKeyDown(), IsShiftKeyDown()
+    if (alt and 1 or 0) + (ctrl and 1 or 0) + (shift and 1 or 0) > 1 then return nil end
+    local mod = alt and "alt-" or ctrl and "ctrl-" or shift and "shift-" or ""
+    return ns.cdb.bindings[mod][n], mod, n
+end
+
+-- Diagnose: zählt je Klick-Art, wie viele Klicks einen Zauber ausgelöst haben.
+-- So zeigt sich, ob der Client die Makro-Klicks überhaupt ausführt.
+local clickStat
+local function OnPreClick(self, button)
+    clicked, clickTime, clickStat = self, GetTime(), nil
+    local bind, mod, n = ClickedBinding(button)
+    local kind = bind and bind.kind
+    if self.preview or (kind ~= "spell" and kind ~= "combo" and kind ~= "assist") then return end
+    if kind == "spell" and self:GetAttribute(mod .. "type" .. n) == "macro" then kind = "spellmacro" end
+    local clicks = ns.Diag().clicks
+    clicks[kind] = clicks[kind] or { clicks = 0, casts = 0 }
+    clickStat = clicks[kind]
+    clickStat.clicks = clickStat.clicks + 1
+end
+
+local function OnSpellSent()
+    if clickStat and GetTime() - clickTime < 0.3 then clickStat.casts = clickStat.casts + 1 end
+    clickStat = nil
+end
+
 -- Läuft nach dem geschützten Klick; hier nur die Aktion "Heilziel anpinnen"
 local function OnPostClick(self, button)
-    local n = BUTTON_INDEX[button]
-    if not n or self.preview then return end
-    local alt, ctrl, shift = IsAltKeyDown(), IsControlKeyDown(), IsShiftKeyDown()
-    if (alt and 1 or 0) + (ctrl and 1 or 0) + (shift and 1 or 0) > 1 then return end
-    local mod = alt and "alt-" or ctrl and "ctrl-" or shift and "shift-" or ""
-    local bind = ns.cdb.bindings[mod][n]
+    if self.preview then return end
+    local bind = ClickedBinding(button)
     if bind and bind.kind == "pin" then ns.TogglePin(self.unit) end
 end
 
@@ -1282,9 +1485,7 @@ local function CreateUnitButton(unit, kind, col, row, driver)
 
     StyleButton(b)
     b:SetScript("OnShow", UpdateAll)
-    b:SetScript("PreClick", function(self)
-        clicked, clickTime = self, GetTime()
-    end)
+    b:SetScript("PreClick", function(self, button) ns.Safe(OnPreClick, self, button) end)
     b:SetScript("PostClick", function(self, button) ns.Safe(OnPostClick, self, button) end)
     b:HookScript("OnEnter", function(self) ns.Safe(ShowTooltip, self) end)
     b:HookScript("OnLeave", function() GameTooltip:Hide() end)
@@ -1389,7 +1590,7 @@ local otherEvents = {
     "GROUP_ROSTER_UPDATE", "PLAYER_ENTERING_WORLD", "UNIT_PET", "RAID_TARGET_UPDATE",
     "PLAYER_REGEN_ENABLED", "PLAYER_REGEN_DISABLED", "UI_ERROR_MESSAGE",
     "READY_CHECK", "READY_CHECK_CONFIRM", "READY_CHECK_FINISHED", "INCOMING_RESURRECT_CHANGED",
-    "CHAT_MSG_ADDON",
+    "CHAT_MSG_ADDON", "PLAYER_ROLES_ASSIGNED", "UNIT_SPELLCAST_SENT",
 }
 
 function ns.CreateFrames()
@@ -1431,6 +1632,7 @@ function ns.CreateFrames()
     handle:SetScript("OnLeave", function() GameTooltip:Hide() end)
     ns.UpdateLock()
     CreateBuffAll(container)
+    CreateResAll(container)
 
     -- Gruppe: Spieler + party1-4 untereinander, Begleiter in der Spalte daneben
     CreateUnitButton("player", "player", 0, 0, "[group:raid] hide; show")
@@ -1467,6 +1669,8 @@ function ns.CreateFrames()
             if b and b:IsVisible() and not b.preview then ns.Safe(handler, b) end
             local pin = pinByUnit[unit]
             if pin and pin:IsVisible() then ns.Safe(handler, pin) end
+        elseif event == "UNIT_SPELLCAST_SENT" then
+            if unit == "player" then OnSpellSent() end
         elseif event == "CHAT_MSG_ADDON" then
             ns.Safe(OnAddonMessage, unit, arg2, arg3, arg4)
         elseif event == "RAID_TARGET_UPDATE" then
@@ -1500,10 +1704,12 @@ function ns.CreateFrames()
             end
             for _, b in ipairs(buttons) do b.buffBtn:Hide() end
             buffAll:Hide()
+            resAll:Hide()
+            wipe(resTried)
         elseif event == "PLAYER_REGEN_ENABLED" then
             ForVisible(UpdateAuras)
         else
-            if event == "GROUP_ROSTER_UPDATE" or event == "PLAYER_ENTERING_WORLD" then
+            if event ~= "UNIT_PET" then
                 ns.AfterCombat(DoPins)
             end
             for _, b in ipairs(buttons) do
@@ -1515,6 +1721,7 @@ function ns.CreateFrames()
     C_Timer.NewTicker(0.3, function()
         ForVisible(UpdateRange)
         ns.Safe(UpdateBuffAll)
+        ns.Safe(UpdateResAll)
     end)
     -- Auslaufende Buffs lösen kein Event aus: gelegentlich nachsehen
     C_Timer.NewTicker(10, function()

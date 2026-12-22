@@ -17,9 +17,42 @@ local issecret = ns.issecret
 local MANA = (Enum and Enum.PowerType and Enum.PowerType.Mana) or 0
 ns.MANA = MANA
 
+-- Diagnose: Fehler und Selbsttests landen zusätzlich in HealbuddyDB.diag, damit
+-- man sie nach /reload oder Ausloggen in den SavedVariables nachlesen kann.
+local MAX_LOG = 20
+local function Plain(text)
+    return (text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""))
+end
+
+function ns.Diag()
+    local db = ns.db
+    if not db then return nil end
+    local get = C_AddOns and C_AddOns.GetAddOnMetadata
+    local version = get and get(addonName, "Version") or "?"
+    if type(db.diag) ~= "table" or db.diag.version ~= version then
+        db.diag = { version = version, errors = {}, tests = {}, clicks = {} }
+    end
+    return db.diag
+end
+
+function ns.LogError(text)
+    local diag = ns.Diag()
+    if not diag then return end
+    local now = date("%Y-%m-%d %H:%M:%S")
+    for _, e in ipairs(diag.errors) do
+        if e.text == text then
+            e.count, e.last = e.count + 1, now
+            return
+        end
+    end
+    if #diag.errors >= MAX_LOG then return end
+    table.insert(diag.errors, { text = text, count = 1, first = now, last = now, combat = InCombatLockdown() and true or false })
+end
+
 local reported, reportCount = {}, 0
 function ns.Report(err)
-    err = tostring(err)
+    err = issecret(err) and "(secret)" or tostring(err)
+    ns.LogError(err)
     if reported[err] or reportCount >= 5 then return end
     reported[err] = true
     reportCount = reportCount + 1
@@ -31,7 +64,13 @@ function ns.Safe(func, ...)
     if not ok then ns.Report(err) end
 end
 
+-- ns.capture: Tabelle, die während des Selbsttests alle Ausgaben mitschreibt
+function ns.Capture(text)
+    if ns.capture then table.insert(ns.capture, Plain(text)) end
+end
+
 function ns.Print(msg)
+    ns.Capture(msg)
     DEFAULT_CHAT_FRAME:AddMessage("|cff66ddffHealbuddy|r: " .. msg)
 end
 
@@ -341,7 +380,8 @@ local function Defaults()
     if db.colorMode == nil then db.colorMode = "class" end
     if db.percent == nil then db.percent = true end
     if db.minimapAngle == nil then db.minimapAngle = 215 end
-    if db.legend == nil then db.legend = true end
+    if db.legend == nil then db.legend = false end
+    if db.autoTank == nil then db.autoTank = true end
     if db.legendEmpty == nil then db.legendEmpty = true end
     if not cdb.bindings then
         cdb.bindings = {}
@@ -436,10 +476,136 @@ function ns.AutoSetup(force)
     if ns.combo then b["shift-"][3] = { kind = "combo" } end
 
     cdb.bindings = b
+    cdb.grown, cdb.suggested = {}, {}
     -- Hat die Klasse Heilzauber, kennt sie aber noch nicht: später erneut versuchen
     cdb.needSetup = (def ~= nil and not any) or nil
     if ns.ApplyBindings then ns.ApplyBindings() end
     if any then ns.Print(L["Default bindings for your class have been set – view/change them with /hbu."]) end
+end
+
+---------------------------------------------------------------------------
+-- Mitwachsende Belegung: neu gelernte Zauber der Standardbelegung kommen auf
+-- ihre Taste, wenn sie frei ist. Bessere Zauber für eine belegte Taste werden
+-- nur vorgeschlagen und mit /hbu upgrade übernommen.
+---------------------------------------------------------------------------
+local COMBO_KEY = "*combo"
+
+function ns.KeyLabel(mod, button)
+    for _, m in ipairs(ns.MODS) do
+        if m.key == mod and mod ~= "" then return m.label .. " + " .. ns.BUTTONS[button] end
+    end
+    return ns.BUTTONS[button]
+end
+
+-- Frei = nie belegt; ein selbst gewähltes "nichts" (user) bleibt leer
+local function IsFree(bind)
+    return not bind or (bind.kind == "none" and not bind.user)
+end
+
+local function BoundSpells()
+    local bound = {}
+    for _, slots in pairs(ns.cdb.bindings) do
+        for _, bind in pairs(slots) do
+            if bind.kind == "spell" and bind.spell then bound[bind.spell] = true end
+            if bind.kind == "combo" then bound[COMBO_KEY] = true end
+        end
+    end
+    return bound
+end
+
+-- Bester bekannter Zauber einer Standardtaste und seine Stelle in der Wunschliste
+local function BestCandidate(d)
+    for i = 3, #d do
+        local name = ns.SpellName(d[i])
+        if name and ns.spells[name] then return name, i end
+    end
+end
+
+local function FindUpgrades()
+    local list, bound = {}, BoundSpells()
+    for _, d in ipairs(CLASS_DEFAULTS[ns.class] or {}) do
+        local bind = ns.cdb.bindings[d[1]][d[2]]
+        local best, rank = BestCandidate(d)
+        if best and not bound[best] and bind and bind.kind == "spell" and bind.max then
+            for i = rank + 1, #d do
+                if ns.SpellName(d[i]) == bind.spell then
+                    table.insert(list, { mod = d[1], button = d[2], old = bind.spell, spell = best })
+                    bound[best] = true
+                    break
+                end
+            end
+        end
+    end
+    return list
+end
+
+function ns.GrowBindings()
+    local cdb = ns.cdb
+    if cdb.needSetup or not CLASS_DEFAULTS[ns.class] then return end
+    cdb.grown, cdb.suggested = cdb.grown or {}, cdb.suggested or {}
+    local bound, added = BoundSpells(), false
+    -- Was schon einmal belegt war, wird nach dem Entfernen nicht erneut belegt
+    for name in pairs(bound) do cdb.grown[name] = true end
+
+    local function fill(mod, button, key, bind)
+        local slots = cdb.bindings[mod]
+        if bound[key] or cdb.grown[key] or not IsFree(slots[button]) then return end
+        slots[button] = bind
+        bound[key], cdb.grown[key], added = true, true, true
+        ns.Print(L["%s is now on %s."]:format(ns.BindingInfo(bind), ns.KeyLabel(mod, button)))
+    end
+    for _, d in ipairs(CLASS_DEFAULTS[ns.class]) do
+        local best = BestCandidate(d)
+        if best then fill(d[1], d[2], best, { kind = "spell", spell = best, max = true }) end
+    end
+    if ns.combo then fill("shift-", 3, COMBO_KEY, { kind = "combo" }) end
+
+    for _, u in ipairs(FindUpgrades()) do
+        if not cdb.suggested[u.spell] then
+            cdb.suggested[u.spell] = true
+            ns.Print(L["%s would fit on %s instead of %s. Type /hbu upgrade to apply."]:format(
+                u.spell, ns.KeyLabel(u.mod, u.button), u.old))
+        end
+    end
+    if added then
+        ns.ApplyBindings()
+        if ns.RefreshOptions then ns.RefreshOptions() end
+    end
+end
+
+-- Der verdrängte Zauber bekommt eine andere Standardtaste, wenn dort nichts
+-- oder nur "Anvisieren"/"Menü" als Lückenfüller liegt (das wandert auf Alt)
+local function Relocate(spell)
+    if BoundSpells()[spell] then return end
+    local bindings = ns.cdb.bindings
+    for _, d in ipairs(CLASS_DEFAULTS[ns.class]) do
+        for i = 3, #d do
+            if ns.SpellName(d[i]) == spell then
+                local bind = bindings[d[1]][d[2]]
+                local filler = d[1] == "" and bind and (bind.kind == "menu" or bind.kind == "target")
+                    and IsFree(bindings["alt-"][d[2]])
+                if filler then bindings["alt-"][d[2]] = bind end
+                if filler or IsFree(bind) then
+                    bindings[d[1]][d[2]] = { kind = "spell", spell = spell, max = true }
+                    ns.Print(L["%s is now on %s."]:format(spell, ns.KeyLabel(d[1], d[2])))
+                    return
+                end
+            end
+        end
+    end
+end
+
+function ns.UpgradeBindings()
+    local list = FindUpgrades()
+    if #list == 0 then return ns.Print(L["Nothing to upgrade, your bindings are up to date."]) end
+    for _, u in ipairs(list) do
+        ns.cdb.bindings[u.mod][u.button] = { kind = "spell", spell = u.spell, max = true }
+        ns.Print(L["%s is now on %s."]:format(u.spell, ns.KeyLabel(u.mod, u.button)))
+    end
+    for _, u in ipairs(list) do Relocate(u.old) end
+    ns.ApplyBindings()
+    if ns.RefreshOptions then ns.RefreshOptions() end
+    if InCombatLockdown() then ns.Print(L["Change takes effect after combat."]) end
 end
 
 -- Heilung eines Rangs laut Zauberbeschreibung (erste Zahl bzw. Mittelwert
@@ -494,7 +660,9 @@ f:RegisterEvent("ADDON_LOADED")
 f:RegisterEvent("PLAYER_LOGIN")
 f:RegisterEvent("SPELLS_CHANGED")
 f:RegisterEvent("PLAYER_REGEN_ENABLED")
-f:SetScript("OnEvent", function(_, event, arg1)
+pcall(f.RegisterEvent, f, "ADDON_ACTION_BLOCKED")
+pcall(f.RegisterEvent, f, "ADDON_ACTION_FORBIDDEN")
+f:SetScript("OnEvent", function(_, event, arg1, arg2)
     if event == "ADDON_LOADED" then
         if arg1 == addonName then Defaults() end
     elseif event == "PLAYER_LOGIN" then
@@ -502,13 +670,18 @@ f:SetScript("OnEvent", function(_, event, arg1)
         ns.Safe(ns.AutoSetup)
         ns.Safe(ns.CreateFrames)
         ns.Safe(ns.CreateMinimapButton)
+        ns.Safe(ns.GrowBindings)
         ns.loggedIn = true
     elseif event == "SPELLS_CHANGED" and ns.loggedIn then
         ns.Safe(ns.ScanSpells)
         ns.Safe(ns.AutoSetup)
+        ns.Safe(ns.GrowBindings)
         ns.ApplyBindings()
         if ns.UpdateCooldowns then ns.Safe(ns.UpdateCooldowns) end
         if ns.RefreshOptions then ns.RefreshOptions() end
+    elseif event == "ADDON_ACTION_BLOCKED" or event == "ADDON_ACTION_FORBIDDEN" then
+        -- Der Client hat eine geschützte Aktion verweigert: nur mitschreiben
+        if arg1 == addonName then ns.LogError(event .. ": " .. tostring(arg2)) end
     elseif event == "PLAYER_REGEN_ENABLED" then
         local q = queue
         queue = {}
@@ -528,6 +701,8 @@ SlashCmdList["HEALBUDDY"] = function(msg)
         ns.ResetPosition()
     elseif msg == "test" then
         ns.Safe(ns.RunTest)
+    elseif msg == "upgrade" then
+        ns.Safe(ns.UpgradeBindings)
     elseif msg == "ticks" then
         ns.FSRDebug()
     elseif msg:match("^spell%s+%S") or msg:match("^zauber%s+%S") then

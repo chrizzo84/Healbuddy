@@ -10,7 +10,9 @@ local problems
 
 local function Line(label, state, detail)
     if state ~= OK then problems = problems + 1 end
-    DEFAULT_CHAT_FRAME:AddMessage(("  %s: %s%s"):format(label, state, detail and (" – " .. detail) or ""))
+    local text = ("  %s: %s%s"):format(label, state, detail and (" – " .. detail) or "")
+    ns.Capture(text)
+    DEFAULT_CHAT_FRAME:AddMessage(text)
 end
 
 -- "ok" (lesbar), "secret", "missing" (Funktion fehlt) oder "error"
@@ -162,6 +164,26 @@ local function TestStatus(unit, other)
         state == "secret" and L["mana is secret: ticks are estimated from events, details with /hbu ticks"] or nil)
 end
 
+-- Auswertung der bisherigen Klicks (seit Installation dieser Version)
+local function TestClicks()
+    local labels = {
+        { "spell", L["Clicks: spells"] }, { "spellmacro", L["Clicks: spells with resurrection"] },
+        { "combo", L["Clicks: emergency heal"] }, { "assist", L["Clicks: attack"] },
+    }
+    for _, entry in ipairs(labels) do
+        local stat = ns.Diag().clicks[entry[1]]
+        if stat then
+            Line(entry[2], stat.casts > 0 and OK or WARN, L["%d of %d clicks cast something"]:format(stat.casts, stat.clicks))
+        end
+    end
+end
+
+local function TestGroup()
+    local locked = ns.MessagesLocked()
+    Line(L["Addon messages"], locked and WARN or OK, locked and L["blocked by the game right now"] or nil)
+    Line(L["Tanks detected"], OK, tostring(#ns.GroupTanks()))
+end
+
 -- Zeigt alle Anzeigen kurz am Frame, damit man sie einmal gesehen hat
 local function Demo(button)
     local b = button
@@ -182,7 +204,7 @@ local function Demo(button)
     end)
 end
 
-function ns.RunTest()
+local function RunTest()
     problems = 0
     local version, build, _, interface = GetBuildInfo()
     ns.Print((L["Self-test – client %s (%s), interface %s, %s"]):format(
@@ -209,6 +231,9 @@ function ns.RunTest()
     ns.Safe(TestBindings, button)
     ns.Safe(TestAuras, button)
     ns.Safe(TestStatus, button.unit, other)
+    ns.Safe(TestGroup)
+    ns.Safe(TestClicks)
+    ns.Safe(ns.FSRDebug)
     ns.Safe(Demo, button)
 
     if problems == 0 then
@@ -219,4 +244,14 @@ function ns.RunTest()
     if not InCombatLockdown() then
         ns.Print(L["Many values are only secret in combat – please repeat the test once in combat."])
     end
+end
+
+-- Das Ergebnis wird mitgeschrieben (getrennt für im und außerhalb des Kampfes)
+function ns.RunTest()
+    local lines = {}
+    ns.capture = lines
+    ns.Safe(RunTest)
+    ns.capture = nil
+    ns.Diag().tests[InCombatLockdown() and "combat" or "calm"] = { time = date("%Y-%m-%d %H:%M:%S"), lines = lines }
+    ns.Print(L["The result is saved the next time you /reload or log out."])
 end
